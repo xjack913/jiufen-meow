@@ -367,7 +367,7 @@ function updateScene(dt) {
     d = inTitle ? 25.46 : clamp(d, 2.68, end - 0.82)
   }
   let together = mode === 'secret' || (mode === 'end' && bonus)
-  hero.root.visible = true
+  hero.root.visible = heroVisible(running, hurt, reduced)
   const speed = running ? clamp(0.38 + runningSpeed() * 0.15, 0.45, 1.16) : 0
   const rush = inRace && !reduced ? clamp((pace - 1) / 0.4, -0.6, 1) : 0
   neighbors.update(d, dt, paused, reduced, !inRace)
@@ -384,7 +384,7 @@ function updateScene(dt) {
     turn,
   )
 
-  if (running && hurt > 0.65) hero.rig.rotation.z += 0.18 * sin((0.988 - hurt) * 18)
+  if (running && !reduced && hurt > 0.65) hero.rig.rotation.z += 0.18 * sin((hurtDuration - hurt) * 18)
   animateCourier(now, stride, speed, air)
   friend.root.visible = together
   if (together) animateRig(friend, d + 0.085, -0.528, 1, 0, 0, now + 0.6, pi - 0.51, true, 0)

@@ -1,4 +1,14 @@
-import { maxBoost, impactPace, nextPace, visibleOnRoute, crossRow } from './pace.js'
+import { createAlbum, cards, numberOf, picture } from './postcards.js'
+import { mountPostOffice } from './post-office.js'
+import {
+  maxBoost,
+  impactPace,
+  nextPace,
+  visibleOnRoute,
+  crossRow,
+  heroVisible,
+  hurtDuration,
+} from './pace.js'
 import { readCheckpoint, readProfile } from './save.js'
 const legs = [
   {
@@ -229,6 +239,7 @@ function showMode(m) {
   mode = m
   menuStart = performance.now()
   swipe = null
+  if (m !== 'run') hero.root.visible = true
   const racing = m === 'run' || m === 'count'
   on('stage', m === 'title')
   on('hud', racing)
@@ -271,7 +282,10 @@ function panel(m, eyebrow, title, body, buttons) {
 function profile() {
   return readProfile(safeRead('best'))
 }
+const collection = createAlbum(() => window.localStorage, profile().seen)
+const office = mountPostOffice(collection)
 function title() {
+  office.refresh()
   level = 0
   distance = 0
   heading = 1
@@ -299,10 +313,13 @@ function guide() {
     [
       para('小橘會自己往前跑。左右滑換道，上滑跳躍，也可以按畫面下方的按鈕。'),
       row('move', '鍵盤用 ← → 或 A、D 換道，空白鍵跳躍。按 P 暫停。'),
-      row('film', '每趟藏了一格青色底片。集滿三格，會收到一封信。'),
+      row(
+        'film',
+        '前三趟各撿一格青色底片，拆開信封再送第四趟。每次和小白重逢，都能收下一張新明信片，共十張。',
+      ),
       row(
         'fish',
-        '每條魚乾加速 5%，最多加速 40%。每五條補一顆心。撞到會減速、扣一顆心，沒心了可以重跑這趟。',
+        '每條魚乾加速 5%，最多加速 40%。每五條補一顆心。撞到會減速、扣一顆心。小橘閃爍時暫時無敵。',
       ),
       Object.assign(para('到站後，在白線進入橘色區時蓋章。每趟出發前會自動存檔。'), { className: 'spaced' }),
     ],
@@ -582,10 +599,27 @@ function seal() {
     ],
   )
 }
+function giftButton({ count, added, persisted }) {
+  const button = node('button')
+  button.id = 'gift'
+  const thumb = node('img')
+  thumb.src = picture(count)
+  thumb.alt = ''
+  const title = added ? '收到新明信片　' + numberOf(count) + ' / 10' : '十張已集滿　打開收藏'
+  const sub = !persisted
+    ? '無法儲存進度，請先下載'
+    : added
+      ? '〈' + cards[count - 1][0] + '〉　寫卡片 ›'
+      : '選一張寄給朋友 ›'
+  button.append(thumb, node('span', node('b', title), node('small', sub)))
+  button.onclick = () => office.open(added ? count : 0)
+  return button
+}
 function ending() {
   let best = profile(),
     key = hard ? 'fast' : 'normal',
     points = score + 100 * shots + (bonus ? 500 : 0)
+  const gift = collection.finish(bonus)
   best[key] = max(best[key] || 0, points)
   best.seen = best.seen || bonus
   save('best', best)
@@ -614,7 +648,7 @@ function ending() {
           session.toFixed(1) +
           ' 秒',
       ),
-      aqua(bonus ? '小橘和小白的午夜場，明晚見。' : '集滿三格底片就能讀信。急件班已解鎖。'),
+      ...(bonus ? [giftButton(gift)] : [aqua('集滿三格底片，再送一趟就能收到九份明信片。急件班已解鎖。')]),
     ],
     [
       ['再跑一晚', () => newGame(hard), 'again'],
@@ -713,7 +747,7 @@ function advanceRun(dt) {
     errors++
     combo = 0
     pace = impactPace
-    hurt = 0.988
+    hurt = hurtDuration
     burst(hero.root.position.clone().add(V(0, 0.32, 0)), 0xff6437)
     notify('撞到了　減速　−1 ♥', 0.74)
     if (!health) {
@@ -759,7 +793,7 @@ cv.onpointermove = (e) => {
 }
 cv.onpointercancel = cv.onpointerup = () => (swipe = null)
 window.addEventListener('keydown', (e) => {
-  if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return
+  if (office.isOpen() || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return
   let k = e.key.toLowerCase()
   if (k === 'p' || k === 'escape') {
     e.preventDefault()
@@ -823,7 +857,7 @@ function update(dt) {
 }
 function gameLoop(now) {
   requestAnimationFrame(gameLoop)
-  if (document.hidden) return
+  if (document.hidden || office.isOpen()) return
   let elapsed = now - last
   if (elapsed < (mode === 'run' ? (handset ? 30 : 15) : mode === 'stamp' ? 30 : mode === 'pause' ? 190 : 48))
     return

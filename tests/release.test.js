@@ -21,10 +21,17 @@ test('page uses local scripts and styles with no inline handlers', () => {
   assert.doesNotMatch(html, /unsafe-inline|unsafe-eval|\son\w+=|\sstyle=|<style\b/i)
   assert.deepEqual(
     [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]),
-    ['./boot.js', './game.js'],
+    ['./boot.js', './game.js?v=2'],
   )
-  assert.match(html, /href="\.\/style.css"/)
-  for (const file of ['boot.js', '../src/game.js', '../src/save.js']) {
+  assert.match(html, /href="\.\/style\.css\?v=2"/)
+  for (const file of [
+    'boot.js',
+    '../src/game.js',
+    '../src/save.js',
+    '../src/pace.js',
+    '../src/courier.js',
+    '../src/neighbors.js',
+  ]) {
     assert.doesNotMatch(read(file), /innerHTML|outerHTML|insertAdjacentHTML|document\.write\(/)
   }
 })

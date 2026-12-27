@@ -1,3 +1,4 @@
+import { maxBoost, impactPace, nextPace, visibleOnRoute, crossRow } from './pace.js'
 import { readCheckpoint, readProfile } from './save.js'
 const legs = [
   {
@@ -7,7 +8,7 @@ const legs = [
     to: 28.16,
     rate: 1.94,
     brief: '戲院的放映師在門口塞給小橘一張票。\n「去請茶樓的阿春嬤來看午夜場。告訴她，老朋友也會來。」',
-    intro: '左右換道，跳過條紋路障。青色底片記得撿！',
+    intro: '吃魚乾加速，跟著魚乾換道！',
     arrive: '「這張票，我等了好久。」阿春嬤從茶櫃深處捧出一只生鏽的鐵盒。',
     stamp: '把戲票交給阿春嬤',
     plan: '2f0 3.2f0 5f- 6.2f- 6.6c0 8.6f0 10.1f0 11.7b 13.5f+ 15.1m+ 17f+ 18.5c+ 18.5f0 20f0 21.6f- 22.9b 25.2f0 26.3f0',
@@ -20,7 +21,7 @@ const legs = [
     rate: 2.39,
     brief:
       '「以前有隻白貓，總愛趴在放映機旁。」\n阿春嬤摸摸小橘的頭。「把盒子送上山，相館師傅知道怎麼救這卷片。」',
-    intro: '撿滿 5 條魚乾，補回一顆心。',
+    intro: '看見雙木箱，往有魚乾的那側跑。',
     arrive: '相館師傅對著燈看了好久。\n「底片邊緣全濕了……咦？這裡怎麼有兩排小腳印？」',
     stamp: '把膠卷交給師傅',
     plan: '2f0 3f0 4.6c- 4.6c0 4.6f+ 6f+ 8b 10f0 11.3f0 13.7c+ 13.7c0 13.7f- 16f- 18c- 18f0 20.4b 22.5f- 24.7m- 26.7f- 28.3c- 28.3f0 30.3f+ 32b 34f0 36c0 36f+ 38.1f+ 39.9b 41.9f0 43.3f0',
@@ -91,7 +92,10 @@ let mode = 'boot',
   combo = 0,
   session = 0,
   errors = 0,
-  recover = 0,
+  pace = 1,
+  stride = 0,
+  lastStride = 0,
+  rows = [],
   stampAt = 0,
   tries = 0,
   medals = 0,
@@ -99,7 +103,6 @@ let mode = 'boot',
   progress = null,
   prevMode = 'title',
   menuStart = 0,
-  slow = false,
   scale = 1
 const modes = { f: 'fish', m: 'film', b: 'rail', c: 'crate' }
 function icon(name) {
@@ -179,6 +182,11 @@ function noise(kind) {
     meow: [720, 468, 0.37, 0.11, 'triangle'],
     miss: [196, 114, 0.19, 0.2],
   }[kind]
+  if (kind === 'fish') {
+    const rise = 1 + 0.045 * min(combo, 8)
+    hz *= rise
+    to *= rise
+  }
   let a = audioCtx,
     src = a.createOscillator(),
     gain = a.createGain(),
@@ -231,6 +239,7 @@ function showMode(m) {
   on('meter', m === 'stamp')
   elem('curtain').classList.toggle('side', ['brief', 'stamp', 'delivered', 'end', 'secret'].includes(m))
   if (!racing) {
+    on('warning', false)
     hint('')
     notify('')
     elem('veil').classList.remove('red')
@@ -291,7 +300,10 @@ function guide() {
       para('小橘會自己往前跑。左右滑換道，上滑跳躍，也可以按畫面下方的按鈕。'),
       row('move', '鍵盤用 ← → 或 A、D 換道，空白鍵跳躍。按 P 暫停。'),
       row('film', '每趟藏了一格青色底片。集滿三格，會收到一封信。'),
-      row('fish', '每吃五條魚乾補一顆心。碰到路障會扣一顆，沒心了可從本段重來。'),
+      row(
+        'fish',
+        '每條魚乾加速 5%，最多加速 40%。每五條補一顆心。撞到會減速、扣一顆心，沒心了可以重跑這趟。',
+      ),
       Object.assign(para('到站後，在白線進入橘色區時蓋章。每趟出發前會自動存檔。'), { className: 'spaced' }),
     ],
     [['知道了', title]],
@@ -310,7 +322,8 @@ function prepare(s) {
   hurt = 0
   passed = 0
   distance = leg().from
-  wish = lateral = combo = recover = 0
+  wish = lateral = combo = stride = lastStride = 0
+  pace = 1
   jumpTime = -1
   tries = 0
   smoothCam = false
@@ -322,6 +335,13 @@ function prepare(s) {
       return { at: +p, d: leg().from + heading * +p, type: modes[type], lane }
     })
   items.push({ type: 'parcel', lane: 0, d: leg().to, at: len() })
+  const obstacles = new Map()
+  for (const item of items) {
+    if (item.type !== 'rail' && item.type !== 'crate') continue
+    if (!obstacles.has(item.at)) obstacles.set(item.at, { at: item.at, parts: [] })
+    obstacles.get(item.at).parts.push(item)
+  }
+  rows = [...obstacles.values()]
   spawnItems(items)
   let film = items.find((o) => o.type === 'film')
   elem('mark').hidden = !film
@@ -391,7 +411,9 @@ function pressStart() {
 }
 function brief() {
   const intro =
-    level === 0 ? [para(node('b', '左右換道，上滑跳躍。'), '\n吃魚乾、避開木箱，跳過紅白路障。')] : []
+    level === 0
+      ? [para(node('b', '左右換道，上滑跳躍。'), '\n吃魚乾加速，撞到會減速。木箱可以繞，紅白路障要跳！')]
+      : []
   panel(
     'brief',
     (hard ? '急件 ' : '') +
@@ -416,6 +438,10 @@ function depart() {
 }
 function hud() {
   label('points', score)
+  label('paceValue', '×' + pace.toFixed(2))
+  elem('pace').classList.toggle('slowed', pace < 0.99)
+  elem('pace').classList.toggle('sprinting', pace >= maxBoost - 0.005)
+  elem('boost').style.transform = 'scaleX(' + clamp((pace - 1) / (maxBoost - 1)) + ')'
   label('life', '♥'.repeat(health) + '♡'.repeat(3 - health))
   label('total', fish)
   label('found', countFilms() + '/3')
@@ -607,12 +633,35 @@ function act(n) {
   } else wish = clampLane(wish + n)
 }
 function run(dt) {
-  const v = leg().rate * (hard ? 1.28 : 1),
-    was = passed
+  // Keep each step shorter than the contact window, including on slow phones.
+  const n = Math.ceil(dt * 90)
+  for (let i = 0; i < n && mode === 'run'; i++) advanceRun(dt / n)
+  if (mode !== 'run') return
+  hud()
+  elem('veil').classList.toggle('red', hurt > 0.711)
+  const v = runningSpeed()
+  const rail = rows.find((row) => !row.crossed && row.parts[0].type === 'rail')
+  const film = items.find((item) => item.type === 'film' && !item.resolved)
+  const jumpSoon = rail && (rail.at - passed) / v < (hard ? 0.63 : 0.69)
+  const filmSoon = film && (film.at - passed) / v < 1.4
+  // A rail takes priority. Keep this separate from pickup and recovery messages.
+  on('warning', !!(jumpSoon || filmSoon))
+  if (jumpSoon || filmSoon) {
+    label('warning', jumpSoon ? '↑　跳過路障' : film.lane === 1 ? '底片在右邊　→' : '←　底片在左邊')
+    elem('warning').classList.toggle('filmHint', !jumpSoon)
+  }
+}
+function runningSpeed() {
+  return leg().rate * (hard ? 1.28 : 1) * pace
+}
+function advanceRun(dt) {
+  pace = nextPace(pace, combo, dt)
+  const v = runningSpeed()
   passed = min(len(), passed + dt * v)
   session += dt
   distance = leg().from + heading * passed
-  lateral += clamp(wish - lateral, -dt * 6.6, dt * 6.6)
+  lateral += clamp(wish - lateral, -dt * (hard ? 8.5 : 7.3), dt * (hard ? 8.5 : 7.3))
+  stride += dt * (7.2 + 3.72 * v)
   if (jumpTime >= 0) {
     jumpTime += dt / (hard ? 0.795 : 0.886)
     if (jumpTime >= 1) {
@@ -620,67 +669,58 @@ function run(dt) {
       noise('step')
     }
   }
-  if (Math.floor(was * 2.18) !== Math.floor(passed * 2.18) && jumpTime < 0) noise('step')
+  const beat = floor(stride / pi)
+  if (beat !== lastStride && jumpTime < 0) noise('step')
+  lastStride = beat
   hurt = max(0, hurt - dt)
-  elem('veil').classList.toggle('red', hurt > 0.711)
-  for (let item of items) {
-    if (item.used || item.type === 'parcel') continue
-    let diff = item.at - passed
-    if (diff > 3.6) continue
-    let hit = item.type === 'rail' || abs(lateral - item.lane) < 0.5
-    if (item.type === 'rail' && !item.warn && diff < v * (hard ? 0.715 : 0.78)) {
-      item.warn = true
-      notify('紅白路障　跳！', 0.73)
-    }
-    if (item.type === 'film' && !item.warn && diff < v * 1.41) {
-      item.warn = true
-      notify('底片在' + (item.lane === 1 ? '右' : '左') + '邊', 1.01)
-    }
+  for (const item of items) {
+    if (item.resolved || (item.type !== 'fish' && item.type !== 'film')) continue
+    const diff = item.at - passed
+    if (diff > 0.316) continue
     if (diff < -0.316) {
-      item.used = true
+      item.resolved = true
       continue
     }
-    if (item.type === 'fish' || item.type === 'film') {
-      if (!hit || diff > 0.316 || (jumpHeight() > 0.744 && item.type === 'fish')) continue
-      item.used = true
-      if (item.type === 'fish') {
-        fish++
-        combo++
-        score += 10 + min(10, combo)
-        noise('fish')
-        if (fish % 5 === 0 && health < 3) {
-          health++
-          notify('魚乾補給　♥ +1')
-        }
-      } else {
-        fragments |= 1 << level
-        score += 120
-        noise('film')
-        notify('拾起底片　' + countFilms() + ' / 3')
+    if (abs(lateral - item.lane) >= 0.5) continue
+    item.resolved = item.collected = true
+    if (item.type === 'fish') {
+      fish++
+      combo++
+      score += 10 + min(10, combo)
+      noise('fish')
+      if (fish % 5 === 0 && health < 3) {
+        health++
+        notify('魚乾補給　♥ +1')
       }
-      burst(item.mesh.position.clone().add(V(0, 0.46, 0)), item.type === 'film' ? 0x52fcea : 0xffc35e)
-    } else if (diff <= 0.136) {
-      item.used = true
-      if (!hit) continue
-      if (jumpHeight() > 0.362) {
-        score += 25
-        continue
-      }
-      if (hurt > 0) continue
-      noise('hurt')
-      health--
-      errors++
-      combo = 0
-      hurt = 0.988
-      burst(item.mesh.position.clone().add(V(0, 0.4, 0)), 0xff6437)
-      notify('撞到了　−1 ♥', 0.74)
-      if (!health) {
-        fail()
-        return
-      }
+    } else {
+      fragments |= 1 << level
+      score += 120
+      noise('film')
+      notify('拾起底片　' + countFilms() + ' / 3')
+    }
+    burst(item.mesh.position.clone().add(V(0, 0.46, 0)), item.type === 'film' ? 0x52fcea : 0xffc35e)
+  }
+  for (const row of rows) {
+    if (row.crossed || row.at - passed > 0.12) continue
+    row.crossed = true
+    if (crossRow(row.parts, lateral, jumpHeight())) {
+      score += 25
+      continue
+    }
+    if (hurt > 0) continue
+    noise('hurt')
+    health--
+    errors++
+    combo = 0
+    pace = impactPace
+    hurt = 0.988
+    burst(hero.root.position.clone().add(V(0, 0.32, 0)), 0xff6437)
+    notify('撞到了　減速　−1 ♥', 0.74)
+    if (!health) {
+      fail()
+      return
     }
   }
-  hud()
   if (passed >= len()) {
     hurt = 0
     jumpTime = -1

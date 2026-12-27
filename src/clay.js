@@ -7,8 +7,8 @@ const milk = 0xffebcd,
   russet = 0xad5225
 const cache = new Map()
 // Paint the pattern in sphere UV space so small spots stay smooth at any zoom.
-function coatMap(colour) {
-  const n = 256,
+function coatMap(colour, tabby) {
+  const n = tabby ? 512 : 256,
     pixels = new Uint8Array(n * n * 4)
   for (let i = 0; i < n; i++) {
     const theta = (1 - (i + 0.5) / n) * pi,
@@ -18,11 +18,17 @@ function coatMap(colour) {
       const phi = ((j + 0.5) * pi * 2) / n,
         sx = -Math.cos(phi) * rad,
         sz = Math.sin(phi) * rad
-      const c = colour(0.179 * sx * (1 - 0.1 * sy), 0.148 * sy, 0.153 * sz),
+      // Fine strokes run from the bridge of the nose out toward the cheeks.
+      const u = sx * (1 - 0.1 * sy),
+        v = sy + 0.33 * sx * sx - 0.18 * sz
+      const strand = tabby ? Math.sin(674 * v + Math.sin(sx * 61) * 3 + Math.cos(u * 113 + sz * 9)) : 0
+      const grain = tabby ? Math.sin(j * 77.71 + i * 1.8) * Math.cos(i * 41.77 + j * 0.23) : 0
+      const fade = 1 + 0.063 * strand + 0.042 * grain
+      const c = colour(0.179 * u + strand * 0.0015, 0.148 * sy + 0.0016 * grain, 0.153 * sz),
         k = (i * n + j) * 4
-      pixels[k] = c >> 16
-      pixels[k + 1] = c >> 8
-      pixels[k + 2] = c
+      pixels[k] = Math.min(255, (c >> 16) * fade)
+      pixels[k + 1] = Math.min(255, ((c >> 8) & 255) * fade)
+      pixels[k + 2] = Math.min(255, (c & 255) * fade)
       pixels[k + 3] = 255
     }
   }
@@ -50,7 +56,7 @@ function sculpt(key, c) {
     eyes = new Parts(),
     feet = new Parts()
   // A slightly pear-shaped face. Paint coat patterns onto the actual curved surface.
-  const face = new T.SphereGeometry(1, 30, 20)
+  const face = new T.SphereGeometry(1, 52, 36)
   const pos = face.attributes.position
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i),
@@ -63,7 +69,23 @@ function sculpt(key, c) {
     if (c.mask && z > 0.09 && y < 0.048 && Math.abs(x) < 0.103) return hex(c.mask)
     if (c.chest && y < z * 0.45 - 0.94 * Math.abs(x)) return chin
     if (tab) {
-      if (y < -0.045 + z * 0.19 - 0.55 * Math.abs(x)) return milk
+      if (y < -0.057 + z * 0.16 - 0.19 * Math.abs(x) + 0.017 * Math.cos(x * 32)) return milk
+      if (
+        z < -0.045 &&
+        y < 0.065 &&
+        y > -0.06 &&
+        Math.abs(x) < 0.117 &&
+        Math.cos(x * 82 - y * 10 * Math.sign(x)) > 0.66 - y * 3
+      )
+        return markings
+      if (
+        y > 0.048 &&
+        y < 0.107 &&
+        Math.abs(x) < (0.012 * (y - 0.048)) / 0.03 &&
+        Math.abs(x) < 0.016 &&
+        z > 0.075
+      )
+        return markings
       if (y > 0.068 + Math.abs(x) * 0.34 && Math.abs(x) < 0.076 && Math.cos(x * 117) > 0.11 + (0.13 - y) * 7)
         return markings
       if (
@@ -79,7 +101,7 @@ function sculpt(key, c) {
     }
     if (!tri && c.headPatch && y > 0.065 + x * 0.35) return spot
     return fur
-  })
+  }, tab)
   for (const s of [-1, 1]) {
     // Round the edges of the triangular ears and nest the pink inset.
     const ear = new T.Shape()
@@ -107,6 +129,28 @@ function sculpt(key, c) {
         [-0.14, 0.1 * s, -0.31 * s],
       )
     }
+    if (tab) {
+      for (let i = 0; i < 3; i++) {
+        h.branch(
+          0xffdcab,
+          [s * (0.095 + i * 0.011), 0.113, 0.043],
+          [s * (0.085 + i * 0.018), 0.133 - 0.004 * i, 0.042],
+          0.007,
+          0.0005,
+          8,
+        )
+        h.branch(
+          i === 1 ? markings : fur,
+          [s * 0.155, -0.009 - i * 0.017, 0.049],
+          [s * (0.187 - i * 0.006), -0.023 - i * 0.021, 0.048],
+          0.018,
+          0.0007,
+          9,
+        )
+        h.ball(0x905831, s * (0.016 + i * 0.01), -0.033 - 0.005 * (i % 2), 0.159, 0.0017, 0.0017, 0.0016, 8)
+      }
+      h.branch(0xffcb8a, [s * 0.043, 0.129, -0.011], [s * 0.009, 0.153, -0.034], 0.018, 0.001, 9)
+    }
     // Blush, smiling mouth, fine whiskers and brow.
     h.ball(cream, s * 0.021, -0.04, 0.143, 0.032, 0.023, 0.016, 12)
     h.ball(dark ? 0xc77272 : 0xff9182, s * 0.104, -0.047, 0.115, 0.027, 0.012, 0.006, 10, [
@@ -125,26 +169,41 @@ function sculpt(key, c) {
       [s * 0.068, 0.06, 0.13],
       [s * 0.079, 0.053, 0.128],
     ])
-    for (let k = 0; k < 2; k++)
+    for (let k = 0; k < 3; k++)
       h.line(
         0xffebd3,
         0.0011,
         [
           [s * 0.094, -0.038 - k * 0.012, 0.129],
           [s * 0.153, -0.026 - k * 0.021, 0.113],
-          [s * 0.207, -0.026 - k * 0.033, 0.089],
+          [s * 0.225 - k * 0.011, -0.016 - k * 0.033, 0.089],
         ],
         5,
       )
     // Layered irises and catchlights, animated about the eye centre.
     const x = s * 0.065
     eyes.ball(0x412118, x, 0, 0, 0.032, 0.035, 0.02, 18)
-    eyes.ball(hex(s > 0 ? c.eyeRight || c.eye : c.eye, 0x975024), x, -0.004, 0.007, 0.029, 0.03, 0.018, 16)
-    eyes.ball(0x281213, x, 0.004, 0.012, 0.025, 0.026, 0.017, 16)
+    eyes.ball(hex(s > 0 ? c.eyeRight || c.eye : c.eye, 0x975024), x, -0.004, 0.007, 0.03, 0.031, 0.018, 24)
+    if (tab) {
+      for (let i = 0; i < 24; i++) {
+        const a = i * 0.107 + 0.34
+        const p = (rad) => [
+          x + rad * Math.cos(a),
+          -0.004 - rad * Math.sin(a),
+          0.007 + 0.018 * Math.sqrt(1 - (rad / 0.031) ** 2) + 0.001,
+        ]
+        eyes.branch(i % 3 === 0 ? 0xf9bc66 : 0xbf7c2b, p(0.022), p(0.027), 0.0006, 0.0003, 5)
+      }
+      eyes.ball(0x6e3d18, x, -0.015, 0.013, 0.022, 0.016, 0.009, 16)
+      eyes.ball(0xffeda7, x + 0.008, -0.018, 0.025, 0.005, 0.002, 0.002, 9)
+    }
+    eyes.ball(0x1b1011, x, 0.004, 0.012, tab ? 0.021 : 0.025, 0.026, 0.017, 22)
     eyes.ball(0xfffef3, x - 0.01, 0.015, 0.026, 0.0085, 0.0085, 0.0055, 10)
     eyes.ball(0xfffcd5, x + 0.013, -0.01, 0.026, 0.0038, 0.0038, 0.002, 8)
   }
-  h.ball(0xef736d, 0, -0.022, 0.161, 0.015, 0.01, 0.009, 14)
+  h.ball(0xa33a38, 0, -0.024, 0.161, 0.016, 0.011, 0.009, 16)
+  h.ball(0xff857c, 0, -0.022, 0.163, 0.015, 0.009, 0.009, 18)
+  h.ball(0xffd9ba, -0.004, -0.019, 0.171, 0.004, 0.0016, 0.0017, 8)
   if (key === 'orange' || key === 'owner') {
     h.ball(0x7b352b, 0, -0.056, 0.146, 0.024, 0.023, 0.008, 14)
     h.ball(0xfa8372, 0, -0.064, 0.151, 0.017, 0.012, 0.005, 10)
@@ -164,7 +223,16 @@ function sculpt(key, c) {
     0.222,
     22,
   )
-  feet.ball(hex(c.legs, fur), 0, -0.065, 0, 0.047, 0.092, 0.052, 14)
+  feet.ball(
+    (x, y, z) => (tab && Math.cos(y * 139 + z * 12) > 0.44 ? markings : hex(c.legs, fur)),
+    0,
+    -0.065,
+    0,
+    0.047,
+    0.092,
+    0.052,
+    24,
+  )
   feet.ball(paw, 0, -0.135, 0.013, 0.051, 0.037, 0.061, 14)
   for (let i = -1; i <= 1; i++)
     feet.ball(paw, 0.024 * i, -0.142, 0.052 - 0.004 * Math.abs(i), 0.021, 0.025, 0.023, 8)

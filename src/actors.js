@@ -1,6 +1,10 @@
+import { dressCourier } from './courier.js'
+import { makeNeighbors } from './neighbors.js'
 import { buildCatModel } from './clay.js'
 import { Parts, put, enamel, clay, contact } from './art-mesh.js'
-let hero,
+let animateCourier,
+  neighbors,
+  hero,
   friend,
   mail,
   tokenSet = {},
@@ -55,10 +59,10 @@ function setupActors() {
   spot = put(scene, new T.PointLight(0xffcf94, 1.09, 3.9))
   hero = buildCatModel({
     index: 0,
-    size: 1.13,
+    size: 1.17,
     chubby: 1.079,
     coatKey: 'orange',
-    coat: { body: '#F2A35A', stripe: '#bd5a2a', muzzle: '#FFE6C9' },
+    coat: { eye: '#aa732a', body: '#ec9645', stripe: '#bd5a2a', muzzle: '#FFE6C9' },
   })
   friend = buildCatModel({
     index: 1,
@@ -91,8 +95,9 @@ function setupActors() {
     b.box(0x522824, s * 0.108, 0.356, 0.035, 0.023, 0.011, 0.156, 0.005)
   }
   mail = b.finish(hero.rig, enamel)
-  let tailTip = basic(hero.tail[2], sphere, new T.MeshStandardMaterial({ color: 0xffe0b0 }), 0, 0.104, 0)
-  tailTip.scale.set(0.075, 0.065, 0.075)
+  animateCourier = dressCourier(hero, mail)
+  neighbors = makeNeighbors(scene, pos, angle)
+  initSpray()
   trailRoot = placed(scene)
   // Tokens are shared meshes. Their halos sit above the wet tread.
   for (let type of ['fish', 'film', 'crate', 'rail', 'parcel']) {
@@ -176,6 +181,9 @@ function setupActors() {
       gleam(h, 0, 1.193, 0, 0xffb64b, 1)
       basic(h, new T.OctahedronGeometry(0.139), unlit(0xffbe4d, 3.4), 0, 1.234, 0)
     }
+    if (type === 'fish' || type === 'film') {
+      gleam(h, 0, -0.364, 0, type === 'film' ? 0x32fff0 : 0xff9900, 0.661, 0.77, true)
+    } else contact(h, 0, 0.01, 0, type === 'rail' ? 2.5 : 0.87, 0.683)
     tokenSet[type] = h
   }
   let sparkGeo = new T.OctahedronGeometry(0.021)
@@ -186,7 +194,7 @@ function setupActors() {
   }
   // The street shader stores its wetness mask in the HDR target alpha channel.
   const dry = new Set()
-  for (let o of [hero.root, friend.root, ...Object.values(tokenSet)])
+  for (let o of [hero.root, friend.root, neighbors.root, ...Object.values(tokenSet)])
     o.traverse((m) => {
       if (m.material && !m.material.transparent) dry.add(m.material)
     })
@@ -203,6 +211,70 @@ function setupActors() {
     o.scale.setScalar(r(0.15, 0.57))
   }
 }
+// A small shared buffer for droplets kicked up from the wet stone.
+let spray,
+  drops = [],
+  sprayIndex = 0,
+  footBeat = 0,
+  airborne = false
+const sprayMatrix = new T.Object3D()
+function initSpray() {
+  const glass = new T.MeshBasicMaterial({
+    color: 0xbad9ec,
+    transparent: true,
+    opacity: 0.65,
+    depthWrite: false,
+    blending: T.AdditiveBlending,
+  })
+  spray = new T.InstancedMesh(new T.OctahedronGeometry(1), glass, 48)
+  spray.frustumCulled = false
+  scene.add(spray)
+  drops = Array.from({ length: 48 }, () => ({ p: V(), v: V(), age: 1 }))
+}
+function updateSpray(running, dt) {
+  spray.visible = running && !reduced
+  if (!spray.visible) {
+    footBeat = lastStride
+    airborne = false
+    spray.count = 0
+    for (const drop of drops) drop.age = 1
+    return
+  }
+  const landing = airborne && jumpTime < 0
+  if (jumpTime < 0 && (footBeat !== lastStride || landing)) {
+    const a = angle(distance),
+      s = sin(a),
+      c = cos(a)
+    const start = V(...pos(distance - heading * 0.14, -lateral * 0.655 * heading, 0.043))
+    const n = landing ? 18 : pace > 1.24 ? 7 : 4
+    for (let i = 0; i < n; i++) {
+      const q = drops[sprayIndex++ % drops.length]
+      const side = i % 2 ? 1 : -1,
+        across = side * r(0.25, 0.92),
+        back = -heading * r(0.24, 0.93)
+      q.age = 0
+      q.p.copy(start)
+      q.p.x += c * side * 0.09
+      q.p.z -= s * side * 0.09
+      q.v.set(c * across + s * back, r(0.54, landing ? 1.83 : 1.29), c * back - s * across)
+    }
+  }
+  footBeat = lastStride
+  airborne = jumpTime >= 0
+  spray.count = 0
+  for (const q of drops) {
+    if (q.age > 0.29) continue
+    q.p.addScaledVector(q.v, dt)
+    q.v.y -= 9.8 * dt
+    q.age += dt
+    const size = 0.009 * max(0, 1 - q.age / 0.29)
+    sprayMatrix.position.copy(q.p)
+    sprayMatrix.scale.set(size, size * 1.7, size)
+    sprayMatrix.updateMatrix()
+    spray.setMatrixAt(spray.count++, sprayMatrix.matrix)
+  }
+  spray.instanceMatrix.needsUpdate = true
+}
 let sparkID = 0
 function burst(at, tint, num = 10) {
   for (let i = 0; i < num; i++) {
@@ -216,6 +288,7 @@ function burst(at, tint, num = 10) {
 }
 function spawnItems(items) {
   trailRoot.clear()
+  for (const spark of spangles) spark.m.visible = false
   for (let it of items) {
     let o = placed(trailRoot, ...pos(it.d, -it.lane * heading * 0.655, 0.044))
     o.rotation.y = angle(it.d) + (heading > 0 ? pi : 0)
@@ -224,8 +297,10 @@ function spawnItems(items) {
     o.add(it.model)
     if (it.type === 'film' || it.type === 'fish') {
       it.model.position.y = 0.388
-      gleam(o, 0, 0.024, 0, it.type === 'film' ? 0x32fff0 : 0xff9900, 0.661, 0.77, true)
-    } else contact(o, 0, 0.01, 0, it.type === 'rail' ? 2.5 : 0.87, 0.683)
+      const glint = it.model.children.at(-1)
+      o.add(glint)
+      glint.position.y = 0.024
+    }
   }
 }
 function animateRig(m, d, x, dir, speed, jumpH, phase, turnTo, front, sideTurn) {
@@ -235,18 +310,24 @@ function animateRig(m, d, x, dir, speed, jumpH, phase, turnTo, front, sideTurn) 
     incline = Math.atan2(elevation(d + 0.48) - elevation(d - 0.48), 0.96) * dir
   root.rotation.y = a + (dir < 0 ? pi : 0) + turnTo
   m.rig.rotation.x = -incline * (front ? 0.18 : 0.61) + (jumpH > 0 ? -0.11 : 0)
-  m.rig.position.y = -0.12 + 0.006 * sin(phase * 3) + speed * 0.028 * abs(sin(phase * 10.9))
+  const beat = m === hero ? stride : 0
+  const push = jumpH > 0.02 ? 0 : speed
+  const bound = push * (0.5 - 0.5 * cos(2 * beat))
+  m.rig.position.y = -0.119 + 0.005 * sin(phase * 3) + 0.045 * bound
+  m.rig.rotation.x += push * 0.092 * sin(beat) - 0.07 * speed
+  m.rig.position.z = -0.12 + 0.016 * push * sin(beat * 2)
   m.head.rotation.set(
     -0.058 + 0.05 * sin(phase * 2.8) + (front ? 0.01 : 0.076),
     front ? 0.24 + 0.071 * sin(phase * 1.8) : sideTurn * 0.57,
-    0.058 * sin(phase * 2.5),
+    0.048 * sin(phase * 2.5) - sideTurn * 0.19,
   )
+  m.head.rotation.x += 0.088 * bound - 0.06 * push * sin(beat)
   m.eyes.scale.y = 1 - 0.95 * pow(max(0, cos(phase * 1.61)), 160)
   m.rig.rotation.z = -sideTurn * 0.26
   for (let i = 0; i < 4; i++) {
-    let s = i === 0 || i === 3 ? 1 : -1,
-      t = phase * 11.3 + (s === 1 ? 0 : pi)
-    m.legs[i].rotation.x = jumpH > 0.09 ? (i < 2 ? -1.11 : 1.01) : speed * 0.82 * sin(t)
+    const t = beat + (i < 2 ? 0 : pi - 0.28) + (i % 2 ? 0.91 : 0)
+    m.legs[i].rotation.z = 0
+    m.legs[i].rotation.x = jumpH > 0.09 ? (i < 2 ? -1.11 : 1.01) : speed * 0.94 * sin(t)
     let z = i < 2 ? 0.11 : -0.11
     let swing = m.legs[i].rotation.x
     let pawZ = z + 0.013 - 0.129 * sin(swing)
@@ -255,9 +336,13 @@ function animateRig(m, d, x, dir, speed, jumpH, phase, turnTo, front, sideTurn) 
       !front && jumpH === 0
         ? clamp((floorHeight - elevation(d)) / m.root.scale.x - pawZ * incline * 0.61, -0.04, 0.116)
         : 0
-    m.legs[i].position.y = 0.09 + footLift + max(0, cos(t)) * 0.052 * speed
+    m.legs[i].position.y = 0.09 + footLift + max(0, cos(t)) * 0.064 * push
   }
-  m.tail[0].rotation.set(-1.37 + speed * 0.29 + 0.1 * cos(phase * 4), 0, 0.46 * sin(phase * 3.4) + 0.28)
+  m.tail[0].rotation.set(
+    -1.24 - speed * 0.39 + 0.14 * cos(phase * 4) + 0.12 * push * sin(beat - 0.78),
+    0,
+    0.52 * sin(phase * 3.4) + 0.28 - sideTurn * 0.42,
+  )
   m.tail[1].rotation.set(0.33, 0, 0.41 * sin(phase * 3.4 - 0.42))
   m.tail[2].rotation.set(0.44, 0, 0.39 * sin(phase * 3.4 - 0.89))
   m.shadow.visible = jumpH < 0.13
@@ -282,13 +367,16 @@ function updateScene(dt) {
     d = inTitle ? 25.46 : clamp(d, 2.68, end - 0.82)
   }
   let together = mode === 'secret' || (mode === 'end' && bonus)
-  hero.root.visible = !running || hurt < 0.03 || Math.sin(now * 24) > -0.39
+  hero.root.visible = true
+  const speed = running ? clamp(0.38 + runningSpeed() * 0.15, 0.45, 1.16) : 0
+  const rush = inRace && !reduced ? clamp((pace - 1) / 0.4, -0.6, 1) : 0
+  neighbors.update(d, dt, paused, reduced, !inRace)
   animateRig(
     hero,
     d,
     lat,
     dir,
-    inRace ? (running ? 1 : 0.04) : 0,
+    speed,
     air,
     now,
     inRace ? turn : pi - (together ? 0.027 : tall ? 0.238 : 0.415),
@@ -296,29 +384,33 @@ function updateScene(dt) {
     turn,
   )
 
+  if (running && hurt > 0.65) hero.rig.rotation.z += 0.18 * sin((0.988 - hurt) * 18)
+  animateCourier(now, stride, speed, air)
   friend.root.visible = together
   if (together) animateRig(friend, d + 0.085, -0.528, 1, 0, 0, now + 0.6, pi - 0.51, true, 0)
   if (['delivered', 'end', 'secret'].includes(mode)) {
     let p = clamp((performance.now() - menuStart) / 1480)
     let wave = reduced ? 0 : sin(p * pi)
     hero.legs[0].rotation.x -= 2.43 * wave
-    hero.legs[0].rotation.z += 0.56 * wave * cos(p * pi * 7)
+    hero.legs[0].rotation.z = 0.56 * wave * cos(p * pi * 7)
     hero.head.rotation.z += 0.16 * wave
   }
   mail.visible = mode !== 'end' && mode !== 'secret'
+  updateSpray(running, dt)
   let target, eye, fov
   if (inRace) {
-    let back = tall ? 2.25 : 2.29,
+    let back = (tall ? 2.19 : 2.21) + rush * 0.1,
       viewDist = d - dir * back
     let ey = Math.max(elevation(d) + 1.04, elevation(viewDist) + (dir === 1 ? 1.24 : 1.58))
     eye = V(...pos(viewDist, lat * 0.33, 0))
-    eye.y = ey + 0.012 * sin(now * 9)
+    eye.y = ey + (reduced ? 0 : 0.014 * speed * sin(stride * 2))
     target = V(...pos(d + dir * 1.91, lat * 0.12, 0.34))
     let rise = (elevation(d + dir * 2.3) - elevation(d - dir * 1.3)) / 3.6
     let slope = (elevation(d) + 0.318 - ey) / back
     target.y = ey + (back + 1.91) * (slope + (tall ? 0.362 : 0.25) + rise * 0.025)
     fov = tall ? min(91, 68 + (0.9 - cam.aspect) * 52) : 63
-    if (hurt > 0.69 && !reduced) eye.x += 0.038 * sin(now * 63)
+    fov += rush * 4
+    if (running && hurt > 0.69 && !reduced) eye.x += 0.038 * sin(now * 63)
   } else {
     let portrait = tall,
       offset = portrait ? (together ? 0.014 : 0.092) : 0.49
@@ -340,7 +432,8 @@ function updateScene(dt) {
     fov = portrait ? (inTitle ? 58 : 66) : 47
     if (!reduced) eye.x += 0.022 * cos(now * 0.8)
   }
-  if (inRace && smoothCam) {
+  const following = inRace && smoothCam
+  if (following) {
     cam.position.lerp(eye, 1 - Math.exp(-dt * 19))
     aimCam.lerp(target, 1 - Math.exp(-dt * 14))
   } else {
@@ -349,7 +442,7 @@ function updateScene(dt) {
   }
   smoothCam = inRace
   cam.lookAt(aimCam)
-  cam.fov = fov
+  cam.fov = following && dt > 0 && !reduced ? mix(cam.fov, fov, 1 - Math.exp(-dt * 10)) : fov
   cam.updateProjectionMatrix()
   lit.position.set(dir * 2, 3, -dir * 3)
   spot.position.copy(hero.root.position)
@@ -363,8 +456,16 @@ function updateScene(dt) {
   trailRoot.visible = inRace
   for (let it of items) {
     let ahead = (it.d - distance) * heading
-    it.mesh.visible = !it.used && ahead > -0.41 && ahead < 17
+    it.mesh.visible = visibleOnRoute(it, ahead)
     if (it.mesh.visible && (it.type === 'fish' || it.type === 'film')) {
+      if (it.collected) {
+        // The punched film rests on the step, with the cyan paw still readable.
+        const settle = reduced ? 1 : 1 - Math.exp(-dt * 14)
+        it.model.rotation.x = mix(it.model.rotation.x, -pi * 0.48, settle)
+        it.model.position.y = mix(it.model.position.y, 0.075, settle)
+        it.model.scale.setScalar(mix(it.model.scale.x, 0.61, settle))
+        continue
+      }
       it.model.rotation.y = sin(now * 3.1 + it.d) * 0.56
       it.model.rotation.z = 0.11 * cos(now * 3 + it.d)
       it.model.position.y = 0.406 + 0.066 * sin(now * 4.14 + it.d) + (it.type === 'film' ? 0.162 : 0)
